@@ -1,0 +1,113 @@
+use crate::protocol::Envelope;
+use anyhow::{anyhow, Context, Result};
+use serde_json::Value;
+use std::io::{self, BufRead, Write};
+
+pub struct Runtime {
+    node_id: Option<String>,
+    node_ids: Vec<String>,
+    next_msg_id: u64,
+    stdout: io::Stdout
+}
+
+pub trait Handler {
+    fn on_message(&mut self, rt: &mut Runtime, req: Envelope<Value>) -> Result<()>;
+}
+
+#[derive(serde::Deserialize)]
+struct InitBody {
+    node_id: String,
+    node_ids: Vec<String>,
+}
+
+impl Runtime {
+    pub fn run<H: Handler>(mut handler: H) -> Result<()> {
+        let stdin = io::stdin();
+        let mut rt = Runtime {
+            node_id: None,
+            node_ids: Vec::new(),
+            next_msg_id: 0,
+            stdout: io::stdout(),
+        };
+
+        for line in stdin.lock().lines() {
+            let line = line?;
+            let req: Envelope<Value> = serde_json::from_str(&line).context("invalid json message")?;
+            
+            match body_type(&req.body) {
+                Some("init") => {
+                    let init: InitBody = serde_json::from_value(req.body.clone()).context("invalid init body")?;
+                    rt.node_id = Some(init.node_id);
+                    rt.node_ids = init.node_ids;
+                    rt.response(
+                        &req,
+                        serde_json::json!({ "type": "init_ok" })
+                    )?;
+                }
+                _ => handler.on_message(&mut rt, req)?
+            }
+        }
+
+        Ok(())
+    }
+
+    pub fn response<T: serde::Serialize>(&self, req: &Envelope<Value>, body: T) -> Result<()> {
+        let msg_id = body_msg_id(&req.body).ok_or_else(|| anyhow!("body missing u64 field: msg_id"))?;
+
+        let mut body = serde_json::to_value(body)?;
+        let obj = body
+            .as_object_mut()
+            .ok_or_else(|| anyhow!("body must be object"))?;
+        
+        obj.insert("in_reply_to".to_string(), Value::from(msg_id));
+
+        self.send(req.src.clone(), body)?;
+
+        Ok(())
+    }
+
+    pub fn request(&mut self, dst: &str, mut body: Value) -> Result<()> {
+        let msg_id = self.alloc_msg_id();
+
+        let obj = body
+            .as_object_mut()
+            .ok_or_else(|| anyhow!("request body must be object"))?;
+
+        obj.insert("msg_id".to_string(), Value::from(msg_id));
+
+        self.send(dst.to_string(), body)?;
+
+        Ok(())
+    }
+
+    fn send(&self, dst: String, body: Value) -> Result<()> {
+        let src = self.node_id.clone().ok_or_else(|| anyhow!("node not initialized"))?;
+
+        let message = Envelope { src, dst, body};
+
+        let mut out = self.stdout.lock();
+        serde_json::to_writer(&mut out, &message)?;
+        out.write_all(b"\n")?;
+        out.flush()?;
+
+        Ok(())
+    }
+
+    pub fn node_ids(&self) -> &[String] {
+        &self.node_ids
+    }
+
+    fn alloc_msg_id(&mut self) -> u64 {
+        self.next_msg_id += 1;
+        self.next_msg_id
+    }
+}
+
+pub fn body_type(body: &Value) -> Option<&str> {
+    body.get("type").and_then(Value::as_str)
+}
+
+pub fn body_msg_id(body: &Value) -> Option<u64> {
+    body.get("msg_id").and_then(Value::as_u64)
+}
+
