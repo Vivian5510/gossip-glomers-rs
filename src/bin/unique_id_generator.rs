@@ -22,7 +22,7 @@ struct UniqueIdHandler {
 }
 
 impl Handler for UniqueIdHandler {
-    fn on_request(&mut self, rt: &mut Runtime, req: Envelope<Value>) -> Result<()> {
+    fn on_request(&mut self, rt: &Runtime, req: Envelope<Value>) -> Result<()> {
         let req_body: Result<UniqueIdReq, _> = serde_json::from_value(req.body.clone());
 
         match req_body {
