@@ -1,8 +1,8 @@
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use anyhow::Result;
 use gossip_glomers_rs::protocol::Envelope;
 use gossip_glomers_rs::runtime::{Handler, Runtime};
-use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

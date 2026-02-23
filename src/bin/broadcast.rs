@@ -47,7 +47,7 @@ impl Handler for BroadcastHandler {
         let rt = rt.clone();
         let inner = self.inner.clone();
         thread::spawn(move || loop {
-            thread::sleep(Duration::from_millis(300));
+            thread::sleep(Duration::from_millis(500));
 
             let (targets, messages) = {
                 let guard = inner.lock().unwrap();

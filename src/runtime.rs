@@ -1,10 +1,10 @@
 use crate::protocol::Envelope;
 use anyhow::{anyhow, Context, Result};
+use serde::Deserialize;
 use serde_json::Value;
 use std::io::{self, stdout, BufRead, Write};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use serde::Deserialize;
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub struct Runtime {
