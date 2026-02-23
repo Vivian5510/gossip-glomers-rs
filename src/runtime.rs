@@ -11,7 +11,11 @@ pub struct Runtime {
 }
 
 pub trait Handler {
-    fn on_message(&mut self, rt: &mut Runtime, req: Envelope<Value>) -> Result<()>;
+    fn on_request(&mut self, rt: &mut Runtime, req: Envelope<Value>) -> Result<()>;
+
+    fn on_response(&mut self, _rt: &mut Runtime, _resp: Envelope<Value>) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -32,19 +36,23 @@ impl Runtime {
 
         for line in stdin.lock().lines() {
             let line = line?;
-            let req: Envelope<Value> = serde_json::from_str(&line).context("invalid json message")?;
+            let message: Envelope<Value> = serde_json::from_str(&line).context("invalid json message")?;
             
-            match body_type(&req.body) {
-                Some("init") => {
-                    let init: InitBody = serde_json::from_value(req.body.clone()).context("invalid init body")?;
-                    rt.node_id = Some(init.node_id);
-                    rt.node_ids = init.node_ids;
-                    rt.response(
-                        &req,
-                        serde_json::json!({ "type": "init_ok" })
-                    )?;
+            if body_in_reply_to(&message.body).is_some() {
+                handler.on_response(&mut rt, message)?;
+            } else {
+                match body_type(&message.body) {
+                    Some("init") => {
+                        let init: InitBody = serde_json::from_value(message.body.clone()).context("invalid init body")?;
+                        rt.node_id = Some(init.node_id);
+                        rt.node_ids = init.node_ids;
+                        rt.response(
+                            &message,
+                            serde_json::json!({ "type": "init_ok" })
+                        )?;
+                    }
+                    _ => handler.on_request(&mut rt, message)?
                 }
-                _ => handler.on_message(&mut rt, req)?
             }
         }
 
@@ -66,9 +74,11 @@ impl Runtime {
         Ok(())
     }
 
-    pub fn request(&mut self, dst: &str, mut body: Value) -> Result<()> {
+    pub fn request<T: serde::Serialize>(&mut self, dst: &str, body: T) -> Result<()> {
         let msg_id = self.alloc_msg_id();
 
+        let mut body = serde_json::to_value(body)?;
+        
         let obj = body
             .as_object_mut()
             .ok_or_else(|| anyhow!("request body must be object"))?;
@@ -111,3 +121,6 @@ pub fn body_msg_id(body: &Value) -> Option<u64> {
     body.get("msg_id").and_then(Value::as_u64)
 }
 
+pub fn body_in_reply_to(body: &Value) -> Option<u64> {
+    body.get("in_reply_to").and_then(Value::as_u64)
+}
