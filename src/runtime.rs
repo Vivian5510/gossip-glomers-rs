@@ -1,24 +1,31 @@
 use crate::protocol::Envelope;
 use anyhow::{anyhow, Context, Result};
 use serde_json::Value;
-use std::io::{self, BufRead, Write};
+use std::io::{self, stdout, BufRead, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use serde::Deserialize;
 
+#[derive(Debug, Clone)]
 pub struct Runtime {
     node_id: Option<String>,
     node_ids: Vec<String>,
-    next_msg_id: u64,
-    stdout: io::Stdout
+    next_msg_id: Arc<AtomicU64>,
 }
 
 pub trait Handler {
-    fn on_request(&mut self, rt: &mut Runtime, req: Envelope<Value>) -> Result<()>;
+    fn on_init(&mut self, _rt: &Runtime) -> Result<()> {
+        Ok(())
+    }
 
-    fn on_response(&mut self, _rt: &mut Runtime, _resp: Envelope<Value>) -> Result<()> {
+    fn on_request(&mut self, rt: &Runtime, req: Envelope<Value>) -> Result<()>;
+
+    fn on_response(&mut self, _rt: &Runtime, _resp: Envelope<Value>) -> Result<()> {
         Ok(())
     }
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Debug, Deserialize)]
 struct InitBody {
     node_id: String,
     node_ids: Vec<String>,
@@ -30,8 +37,7 @@ impl Runtime {
         let mut rt = Runtime {
             node_id: None,
             node_ids: Vec::new(),
-            next_msg_id: 0,
-            stdout: io::stdout(),
+            next_msg_id: Arc::new(AtomicU64::new(0)),
         };
 
         for line in stdin.lock().lines() {
@@ -46,12 +52,13 @@ impl Runtime {
                         let init: InitBody = serde_json::from_value(message.body.clone()).context("invalid init body")?;
                         rt.node_id = Some(init.node_id);
                         rt.node_ids = init.node_ids;
+                        handler.on_init(&rt)?;
                         rt.response(
                             &message,
                             serde_json::json!({ "type": "init_ok" })
                         )?;
                     }
-                    _ => handler.on_request(&mut rt, message)?
+                    _ => handler.on_request(&rt, message)?
                 }
             }
         }
@@ -74,11 +81,11 @@ impl Runtime {
         Ok(())
     }
 
-    pub fn request<T: serde::Serialize>(&mut self, dst: &str, body: T) -> Result<()> {
+    pub fn request<T: serde::Serialize>(&self, dst: &str, body: T) -> Result<()> {
         let msg_id = self.alloc_msg_id();
 
         let mut body = serde_json::to_value(body)?;
-        
+
         let obj = body
             .as_object_mut()
             .ok_or_else(|| anyhow!("request body must be object"))?;
@@ -95,7 +102,7 @@ impl Runtime {
 
         let message = Envelope { src, dst, body};
 
-        let mut out = self.stdout.lock();
+        let mut out = stdout().lock();
         serde_json::to_writer(&mut out, &message)?;
         out.write_all(b"\n")?;
         out.flush()?;
@@ -107,9 +114,8 @@ impl Runtime {
         &self.node_ids
     }
 
-    fn alloc_msg_id(&mut self) -> u64 {
-        self.next_msg_id += 1;
-        self.next_msg_id
+    fn alloc_msg_id(&self) -> u64 {
+        self.next_msg_id.fetch_add(1, Ordering::Relaxed)
     }
 }
 
